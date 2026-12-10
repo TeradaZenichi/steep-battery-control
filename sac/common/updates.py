@@ -50,14 +50,18 @@ def reward_critic_step(critic, target, backup_actor, batch, temperature, opt, gr
     }
 
 
-def cost_critic_step(name, critic, target, backup_actor, batch, opt, grad_clip=True, m_target=None):
+def _cost_value(values, subset, conservative):
+    return values.max(dim=0).values if conservative else _min_subset(values, subset)
+
+
+def cost_critic_step(name, critic, target, backup_actor, batch, opt, grad_clip=True, m_target=None, conservative=False):
     obs, act = batch["obs"], batch["act"]
     next_obs = batch["next_obs"]
     done, gamma_pow = batch["done"], batch["gamma_pow"]
     with torch.no_grad():
         c = batch.get(f"{name}_cost")
         next_action, _, _, _ = backup_actor.sample(next_obs, with_mu=False)
-        q_next = _min_subset(_stack_q(target, next_obs, next_action), m=m_target)
+        q_next = _cost_value(_stack_q(target, next_obs, next_action), m_target, conservative)
         q_next = torch.relu(q_next)
         backup = c + gamma_pow * (1.0 - done) * q_next
     backup = backup.clone()
@@ -72,18 +76,21 @@ def cost_critic_step(name, critic, target, backup_actor, batch, opt, grad_clip=T
     return {
         f"{name}_critic_loss": float(loss.detach()),
         f"{name}_cost_mean": float(c.mean().detach()),
-        f"{name}_q_cost_mean": float(q_stack_train.min(dim=0).values.mean().detach()),
+        f"{name}_q_cost_mean": float(_cost_value(q_stack_train, None, conservative).mean().detach()),
     }
 
 
-def actor_step(actor, reward_critic, cost_critics, lambdas, batch, temperature, opt, grad_clip=True, m_actor=None):
+def actor_step(actor, reward_critic, cost_critics, lambdas, batch, temperature, opt, grad_clip=True, m_actor=None, conservative=False, with_intervals=False):
     """Ensemble-aware actor step (replaces cmdp.actor_step which assumes twin Q).
 
     With m_actor=None: min over all N reward critic outputs (and all M of each cost critic).
     With m_actor<N: min over a random subset (REDQ-style).
     """
     obs = batch["obs"]
-    action_pi, logp_pi, _, _ = actor.sample(obs, with_mu=False)
+    if with_intervals:
+        action_pi, logp_pi, _, _, span, active = actor.sample(obs, with_mu=False, with_intervals=True)
+    else:
+        action_pi, logp_pi, _, _ = actor.sample(obs, with_mu=False)
     q_reward = _min_subset(_stack_q(reward_critic, obs, action_pi), m=m_actor)
     loss_terms = temperature.alpha.detach() * logp_pi - q_reward
     info = {
@@ -92,8 +99,10 @@ def actor_step(actor, reward_critic, cost_critics, lambdas, batch, temperature, 
         "q_reward_pi_mean": float(q_reward.mean().detach()),
     }
     q_costs = {}
+    if with_intervals:
+        info["intervals"] = (span, active)
     for name, critic in cost_critics.items():
-        q_cost = _min_subset(_stack_q(critic, obs, action_pi), m=m_actor)
+        q_cost = _cost_value(_stack_q(critic, obs, action_pi), m_actor, conservative)
         q_cost_pos = torch.relu(q_cost)
         q_costs[name] = q_cost_pos
         loss_terms = loss_terms + lambdas[name].value.detach() * q_cost_pos

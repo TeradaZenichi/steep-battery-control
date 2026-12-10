@@ -105,7 +105,7 @@ class Actor(nn.Module):
         a, _ = self._action(x, torch.tanh(raw))
         return a
 
-    def sample(self, x, with_mu=True):
+    def sample(self, x, with_mu=True, with_intervals=False):
         mu, log_std = self.policy(x)
         dist = Normal(mu, log_std.exp())
         raw = dist.rsample()
@@ -118,15 +118,17 @@ class Actor(nn.Module):
         # If a BESS/EV box collapses (span ≈ 0), that dim is effectively
         # deterministic and contributes 0 to the policy entropy. PV is not
         # sampled — its log-prob is always 0.
+        active = span > thr
         per_dim = torch.where(
-            span > thr,
+            active,
             logp_unit - torch.log((0.5 * span).clamp_min(eps)),
             torch.zeros_like(logp_unit),
         )
         logp = per_dim.sum(dim=-1, keepdim=True)
         cost = torch.zeros_like(logp)
         mu_action = self.forward(x) if with_mu else None
-        return action, logp, mu_action, cost
+        result = (action, logp, mu_action, cost)
+        return (*result, span.detach(), active) if with_intervals else result
 
 
 class Critic(nn.Module):

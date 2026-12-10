@@ -4,11 +4,11 @@ import math
 from tqdm import tqdm
 
 
-def episode_bars(total: int, warmup: int, tariff: str):
+def episode_bars(total: int, warmup: int, tariff: str, start: int = 0):
     warmup = min(max(0, int(warmup)), int(total))
-    if warmup:
+    if start < warmup:
         with tqdm(
-            range(warmup),
+            range(start, warmup), initial=start, total=warmup,
             desc=f"{tariff} warmup",
             position=0,
             dynamic_ncols=True,
@@ -17,7 +17,7 @@ def episode_bars(total: int, warmup: int, tariff: str):
                 yield episode, pbar
 
     with tqdm(
-        range(warmup, total),
+        range(max(start, warmup), total), initial=max(start-warmup, 0), total=total-warmup,
         desc=f"{tariff} training",
         position=0,
         dynamic_ncols=True,

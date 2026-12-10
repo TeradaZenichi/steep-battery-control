@@ -192,6 +192,10 @@ class Teacher:
                     min(1.0, next_trip + float(self.ev.soc_min)),
                 )
 
+        # PEV is forced to zero at the departure step, so leakage caps the attainable SoC.
+        attainable = 1.0 - float(self.ev.β) * self.sim.Δt
+        ev_departure_soc_req = {t: min(r, attainable) for t, r in ev_departure_soc_req.items()}
+
         # Objective
         def objective_rule(model):
             energy_cost = sum(
